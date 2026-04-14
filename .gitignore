@@ -5,6 +5,9 @@ models/
 images/
 .ipynb_checkpoints/
 log/
+.venv/
+__pycache__/
+*.py[cod]
 
 
 *.ipynb
