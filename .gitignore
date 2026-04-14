@@ -1,11 +1,17 @@
-# Don't track content of these folders
+# Training artifacts
 data/
-models/
-.idea/
-images/
+outputs/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Notebooks and checkpoints
 .ipynb_checkpoints/
-log/
-
-
 *.ipynb
 *.pth
+*.pt
+
+# Local editor and virtual env files
+.idea/
+.venv/

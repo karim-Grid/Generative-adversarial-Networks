@@ -1,100 +1,156 @@
-import torch.nn as nn
+"""Neural network definitions for the GAN Survey project."""
+
+from __future__ import annotations
+
+from typing import Tuple
+
 import numpy as np
+import torch
+import torch.nn as nn
 
 
-class GeneratorDense(nn.Module):
-    def __init__(self, latent_dim, img_shape):
-        super(GeneratorDense, self).__init__()
+ARCHITECTURE_IMAGE_SIZES = {
+    "dense": 28,
+    "dcgan": 32,
+}
 
-        self.img_shape = img_shape
 
-        self.model = nn.Sequential(
+class DenseGenerator(nn.Module):
+    """Simple fully-connected generator for MNIST-sized images."""
+
+    def __init__(self, latent_dim: int, image_shape: Tuple[int, int, int]) -> None:
+        super().__init__()
+        self.image_shape = image_shape
+        output_features = int(np.prod(image_shape))
+        self.network = nn.Sequential(
             nn.Linear(latent_dim, 256),
             nn.LeakyReLU(0.2, inplace=True),
             nn.Linear(256, 512),
+            nn.LayerNorm(512),
             nn.LeakyReLU(0.2, inplace=True),
-            nn.Linear(512, int(np.prod(self.img_shape))),
-            nn.Tanh()
-        )
-
-    def forward(self, z):
-        img = self.model(z)
-        img = img.view(img.size(0), *self.img_shape)
-        return img
-
-
-class DiscriminatorDense(nn.Module):
-    def __init__(self, img_shape):
-        super(DiscriminatorDense, self).__init__()
-
-        self.model = nn.Sequential(
-            nn.Linear(int(np.prod(img_shape)), 512),
+            nn.Linear(512, 1024),
+            nn.LayerNorm(1024),
             nn.LeakyReLU(0.2, inplace=True),
-            nn.Linear(512, 256),
-            nn.LeakyReLU(0.2, inplace=True),
-            nn.Linear(256, 1),
-            nn.Sigmoid(),
-        )
-
-    def forward(self, img):
-        img_flat = img.view(img.size(0), -1)
-        validity = self.model(img_flat)
-
-        return validity
-
-
-class GeneratorDCGAN(nn.Module):
-    def __init__(self, latent_dim, img_size, channels=1):
-        super(GeneratorDCGAN, self).__init__()
-
-        self.init_size = img_size // 4
-        self.l1 = nn.Sequential(nn.Linear(latent_dim, 128 * self.init_size ** 2))
-
-        self.conv_blocks = nn.Sequential(
-            nn.BatchNorm2d(128),
-            nn.Upsample(scale_factor=2),
-            nn.Conv2d(128, 128, 3, stride=1, padding=1),
-            nn.BatchNorm2d(128, 0.8),
-            nn.LeakyReLU(0.2, inplace=True),
-            nn.Upsample(scale_factor=2),
-            nn.Conv2d(128, 64, 3, stride=1, padding=1),
-            nn.BatchNorm2d(64, 0.8),
-            nn.LeakyReLU(0.2, inplace=True),
-            nn.Conv2d(64, channels, 3, stride=1, padding=1),
+            nn.Linear(1024, output_features),
             nn.Tanh(),
         )
 
-    def forward(self, z):
-        out = self.l1(z)
-        out = out.view(out.shape[0], 128, self.init_size, self.init_size)
-        img = self.conv_blocks(out)
-        return img
+    def forward(self, noise: torch.Tensor) -> torch.Tensor:
+        generated = self.network(noise)
+        return generated.view(noise.size(0), *self.image_shape)
 
 
-class DiscriminatorDCGAN(nn.Module):
-    def __init__(self, img_size, channels=1):
-        super(DiscriminatorDCGAN, self).__init__()
+class DenseDiscriminator(nn.Module):
+    """Simple fully-connected discriminator returning logits."""
 
-        def discriminator_block(in_filters, out_filters, bn=True):
-            block = [nn.Conv2d(in_filters, out_filters, 3, 2, 1), nn.LeakyReLU(0.2, inplace=True), nn.Dropout2d(0.25)]
-            if bn:
-                block.append(nn.BatchNorm2d(out_filters, 0.8))
-            return block
-
-        self.model = nn.Sequential(
-            *discriminator_block(channels, 16, bn=False),
-            *discriminator_block(16, 32),
-            *discriminator_block(32, 64),
-            *discriminator_block(64, 128),
+    def __init__(self, image_shape: Tuple[int, int, int]) -> None:
+        super().__init__()
+        input_features = int(np.prod(image_shape))
+        self.network = nn.Sequential(
+            nn.Linear(input_features, 512),
+            nn.LeakyReLU(0.2, inplace=True),
+            nn.Dropout(0.3),
+            nn.Linear(512, 256),
+            nn.LeakyReLU(0.2, inplace=True),
+            nn.Dropout(0.3),
+            nn.Linear(256, 1),
         )
 
-        # The height and width of downsampled image
-        ds_size = img_size // 2 ** 4
-        self.adv_layer = nn.Sequential(nn.Linear(128 * ds_size ** 2, 1), nn.Sigmoid())
+    def forward(self, images: torch.Tensor) -> torch.Tensor:
+        flattened = images.view(images.size(0), -1)
+        return self.network(flattened)
 
-    def forward(self, img):
-        out = self.model(img)
-        out = out.view(out.shape[0], -1)
-        validity = self.adv_layer(out)
 
-        return validity
+class DCGANGenerator(nn.Module):
+    """Convolutional generator producing 32x32 grayscale images."""
+
+    def __init__(
+        self,
+        latent_dim: int,
+        channels: int = 1,
+        base_channels: int = 64,
+    ) -> None:
+        super().__init__()
+        hidden_channels = base_channels * 8
+        self.project = nn.Sequential(
+            nn.Linear(latent_dim, hidden_channels * 4 * 4),
+            nn.LayerNorm(hidden_channels * 4 * 4),
+            nn.ReLU(inplace=True),
+        )
+        self.network = nn.Sequential(
+            nn.ConvTranspose2d(hidden_channels, base_channels * 4, 4, 2, 1, bias=False),
+            nn.BatchNorm2d(base_channels * 4),
+            nn.ReLU(inplace=True),
+            nn.ConvTranspose2d(base_channels * 4, base_channels * 2, 4, 2, 1, bias=False),
+            nn.BatchNorm2d(base_channels * 2),
+            nn.ReLU(inplace=True),
+            nn.ConvTranspose2d(base_channels * 2, base_channels, 4, 2, 1, bias=False),
+            nn.BatchNorm2d(base_channels),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(base_channels, channels, kernel_size=3, stride=1, padding=1),
+            nn.Tanh(),
+        )
+
+    def forward(self, noise: torch.Tensor) -> torch.Tensor:
+        projected = self.project(noise)
+        projected = projected.view(noise.size(0), -1, 4, 4)
+        return self.network(projected)
+
+
+class DCGANDiscriminator(nn.Module):
+    """Convolutional discriminator returning logits for stability."""
+
+    def __init__(self, channels: int = 1, base_channels: int = 64) -> None:
+        super().__init__()
+        self.features = nn.Sequential(
+            nn.Conv2d(channels, base_channels, 4, 2, 1),
+            nn.LeakyReLU(0.2, inplace=True),
+            nn.Conv2d(base_channels, base_channels * 2, 4, 2, 1, bias=False),
+            nn.BatchNorm2d(base_channels * 2),
+            nn.LeakyReLU(0.2, inplace=True),
+            nn.Conv2d(base_channels * 2, base_channels * 4, 4, 2, 1, bias=False),
+            nn.BatchNorm2d(base_channels * 4),
+            nn.LeakyReLU(0.2, inplace=True),
+            nn.Conv2d(base_channels * 4, base_channels * 8, 4, 2, 1, bias=False),
+            nn.BatchNorm2d(base_channels * 8),
+            nn.LeakyReLU(0.2, inplace=True),
+        )
+        self.classifier = nn.Linear(base_channels * 8 * 2 * 2, 1)
+
+    def forward(self, images: torch.Tensor) -> torch.Tensor:
+        features = self.features(images)
+        return self.classifier(features.view(images.size(0), -1))
+
+
+def initialize_weights(module: nn.Module) -> None:
+    """Apply a standard GAN-friendly parameter initialization."""
+    if isinstance(module, (nn.Conv2d, nn.ConvTranspose2d, nn.Linear)):
+        nn.init.normal_(module.weight.data, mean=0.0, std=0.02)
+        if module.bias is not None:
+            nn.init.zeros_(module.bias.data)
+    elif isinstance(module, (nn.BatchNorm1d, nn.BatchNorm2d, nn.LayerNorm)):
+        nn.init.normal_(module.weight.data, mean=1.0, std=0.02)
+        nn.init.zeros_(module.bias.data)
+
+
+def build_models(
+    architecture: str,
+    latent_dim: int,
+    channels: int = 1,
+) -> Tuple[nn.Module, nn.Module, int]:
+    """Instantiate the generator, discriminator and image size."""
+    if architecture == "dense":
+        image_size = ARCHITECTURE_IMAGE_SIZES[architecture]
+        image_shape = (channels, image_size, image_size)
+        generator = DenseGenerator(latent_dim=latent_dim, image_shape=image_shape)
+        discriminator = DenseDiscriminator(image_shape=image_shape)
+    elif architecture == "dcgan":
+        image_size = ARCHITECTURE_IMAGE_SIZES[architecture]
+        generator = DCGANGenerator(latent_dim=latent_dim, channels=channels)
+        discriminator = DCGANDiscriminator(channels=channels)
+    else:
+        raise ValueError(f"Unsupported architecture: {architecture}")
+
+    generator.apply(initialize_weights)
+    discriminator.apply(initialize_weights)
+    return generator, discriminator, image_size

@@ -1,142 +1,121 @@
-import os
+"""Command line entry point for training GANs on MNIST."""
+
+from __future__ import annotations
+
 import argparse
 
-import torch
-from torchvision.utils import save_image
-import torchvision.transforms as transforms
-from torchvision import datasets
-from models import *
-from utils import mov_avg
-import matplotlib.pyplot as plt
-
-parser = argparse.ArgumentParser()
-parser.add_argument("--n_epochs", type=int, default=200, help="number of epochs of training")
-parser.add_argument("--batch_size", type=int, default=64, help="size of the batches")
-parser.add_argument("--lr", type=float, default=0.0002, help="adam: learning rate")
-parser.add_argument("--architecture", type=str, default="dcgan",
-                    help="The architecture to use, possible are \"dense\" and \"dcgan\"")
+from trainer import TrainingConfig, train
 
 
-args = parser.parse_args()
+def build_parser() -> argparse.ArgumentParser:
+    """Create the command line interface."""
+    parser = argparse.ArgumentParser(
+        description="Train a dense GAN or a DCGAN on the MNIST dataset."
+    )
+    parser.add_argument(
+        "--architecture",
+        choices=("dense", "dcgan"),
+        default="dcgan",
+        help="Model family to train.",
+    )
+    parser.add_argument(
+        "--epochs",
+        type=int,
+        default=50,
+        help="Number of full passes through MNIST.",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=64,
+        help="Mini-batch size used by the dataloader.",
+    )
+    parser.add_argument(
+        "--lr",
+        type=float,
+        default=2e-4,
+        help="Learning rate used for both optimizers.",
+    )
+    parser.add_argument(
+        "--beta1",
+        type=float,
+        default=0.5,
+        help="Adam beta1 parameter.",
+    )
+    parser.add_argument(
+        "--beta2",
+        type=float,
+        default=0.999,
+        help="Adam beta2 parameter.",
+    )
+    parser.add_argument(
+        "--latent-dim",
+        type=int,
+        default=100,
+        help="Dimension of the latent noise vector.",
+    )
+    parser.add_argument(
+        "--sample-interval",
+        type=int,
+        default=400,
+        help="Save generated samples every N optimization steps.",
+    )
+    parser.add_argument(
+        "--checkpoint-interval",
+        type=int,
+        default=0,
+        help="Save intermediate checkpoints every N steps (0 disables it).",
+    )
+    parser.add_argument(
+        "--num-workers",
+        type=int,
+        default=2,
+        help="Number of worker processes for the dataloader.",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="Random seed used for reproducible runs.",
+    )
+    parser.add_argument(
+        "--device",
+        choices=("auto", "cpu", "cuda"),
+        default="auto",
+        help="Execution device. Use 'auto' to select CUDA when available.",
+    )
+    parser.add_argument(
+        "--data-dir",
+        default="data",
+        help="Directory used to cache the MNIST dataset.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default="outputs",
+        help="Directory where checkpoints, plots and sample images are written.",
+    )
+    parser.add_argument(
+        "--run-name",
+        default=None,
+        help="Optional run name. Defaults to the architecture name.",
+    )
+    parser.add_argument(
+        "--label-smoothing",
+        type=float,
+        default=0.0,
+        help="Apply one-sided label smoothing to real labels in [0, 1).",
+    )
+    return parser
+
+
+def main() -> None:
+    """Parse CLI arguments and run training."""
+    parser = build_parser()
+    args = parser.parse_args()
+    config = TrainingConfig.from_namespace(args)
+    train(config)
 
 
 if __name__ == "__main__":
-    os.makedirs("images/{}".format(args.architecture), exist_ok=True)
-    os.makedirs("data/mnist", exist_ok=True)
-    os.makedirs("log", exist_ok=True)
-
-    # TO DO: pass channels and latent_dim as args
-    channels = 1
-    latent_dim = 100
-    sample_interval = 400
-
-    if args.architecture == "dcgan":
-        img_size = 32
-    elif args.architecture == "dense":
-        img_size = 28
-    else:
-        raise ValueError("architecture should be one of \"dense\" and \"dcgan\"")
-
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    img_shape = (channels, img_size, img_size)
-
-    dataloader = torch.utils.data.DataLoader(
-        datasets.MNIST(
-            "data/mnist",
-            train=True,
-            download=True,
-            transform=transforms.Compose(
-                [transforms.Resize(img_size), transforms.ToTensor(), transforms.Normalize([0.5], [0.5])]
-            ),
-        ),
-        batch_size=args.batch_size,
-        shuffle=True,
-    )
-
-    adversarial_loss = torch.nn.BCELoss()
-
-    print("Creating model...")
-    if args.architecture == "dcgan":
-        generator = GeneratorDCGAN(latent_dim, img_size, channels=channels).to(device)
-        discriminator = DiscriminatorDCGAN(img_size, channels=1).to(device)
-
-    elif args.architecture == "dense":
-        generator = GeneratorDense(latent_dim, img_shape).to(device)
-        discriminator = DiscriminatorDense(img_shape).to(device)
-    else:
-        raise ValueError("architecture should be one of \"dense\" and \"dcgan\"")
-
-    optimizer_G = torch.optim.Adam(generator.parameters(), lr=args.lr)
-    optimizer_D = torch.optim.Adam(discriminator.parameters(), lr=args.lr)
-
-    d_loss_list = []
-    g_loss_list = []
-
-    print("Begin training...")
-    for epoch in range(args.n_epochs):
-        for i, (imgs, _) in enumerate(dataloader):
-            valid = torch.Tensor(imgs.size(0), 1).fill_(1.0).to(device)
-            fake = torch.Tensor(imgs.size(0), 1).fill_(0.0).to(device)
-
-            real_imgs = imgs.to(device)
-
-            #  Train Generator
-            optimizer_G.zero_grad()
-
-            z = torch.Tensor(np.random.normal(0, 1, (imgs.shape[0], latent_dim))).to(device)
-
-            # compute G(z)
-            gen_imgs = generator(z)
-
-            # computer log(1 - D(G(z)))
-            g_loss = adversarial_loss(discriminator(gen_imgs), valid)
-
-            g_loss.backward()
-            optimizer_G.step()
-
-            # ---------------------
-            #  Train Discriminator
-            # ---------------------
-
-            optimizer_D.zero_grad()
-
-            # Compute -log(D(x))
-            real_loss = adversarial_loss(discriminator(real_imgs), valid)
-            # Computer -log(1-D(G(z)))
-            fake_loss = adversarial_loss(discriminator(gen_imgs.detach()), fake)
-
-            d_loss = (real_loss + fake_loss) / 2
-
-            d_loss.backward()
-            optimizer_D.step()
-
-            d_loss_list.append(d_loss.item())
-            g_loss_list.append(g_loss.item())
-
-            batches_done = epoch * len(dataloader) + i
-            if batches_done % sample_interval == 0:
-                save_image(gen_imgs.data[:25], "images/{}/{}.png".format(args.architecture, batches_done),
-                           nrow=5, normalize=True)
-
-                print(
-                    "[Epoch %d/%d] [Batch %d/%d] [D loss: %f] [G loss: %f]"
-                    % (epoch, args.n_epochs, i, len(dataloader), d_loss.item(), g_loss.item())
-                )
-
-    torch.save(generator, "models/generator_{}.pth".format(args.architecture))
-    torch.save(discriminator, "models/discriminator_{}.pth".format(args.architecture))
-
-    d_loss = np.array(d_loss_list)
-    g_loss = np.array(g_loss_list)
-
-    np.save("log/d_loss_{}.npy".format(args.architecture), d_loss)
-    np.save("log/g_loss_{}.npy".format(args.architecture), g_loss)
-
-    d_loss_smooth = np.array(list(mov_avg(d_loss, 400)))
-    g_loss_smooth = np.array(list(mov_avg(g_loss, 400)))
-
-    plt.plot(d_loss_smooth, label='discriminator loss')
-    plt.plot(g_loss_smooth, label='generator loss')
-    plt.legend()
-    plt.savefig("{}_loss.png".format(args.architecture))
+    main()
 
